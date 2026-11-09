@@ -41,6 +41,30 @@ MAX_ZOOM = 11
 MIN_Z = 0
 MAX_Z = 3
 
+FIRST_COLUMN_TILE_X = 960
+FIRST_ROW_TILE_Y = 1216
+GAME_TILES_PER_TILE_AT_MAX_ZOOM = 8
+
+
+def parse_planes(value):
+    return [int(plane) for plane in value.split(',')]
+
+
+def parse_crop(value):
+    """
+        Parses "minX,minY,maxX,maxY" in game tile coordinates, or returns None when no crop is requested.
+    """
+    if not value:
+        return None
+    min_x, min_y, max_x, max_y = (int(coordinate) for coordinate in value.split(','))
+    return {"min_x": min_x, "min_y": min_y, "max_x": max_x, "max_y": max_y}
+
+
+# Environment overrides for generating a restricted set beside the full one; see the README.
+PLANES = parse_planes(os.environ.get('TILE_PLANES', '0,1,2,3'))
+CROP = parse_crop(os.environ.get('TILE_CROP'))
+RENDER_ICONS = os.environ.get('RENDER_ICONS')
+
 REPO_DIR = '/repo' # Name of the directory mounted on the local machine
 ROOT_CACHE_DIR = os.path.join(REPO_DIR, 'cache/')
 GENERATED_FULL_IMAGES = os.path.join(REPO_DIR, 'generated_images/')
@@ -74,16 +98,31 @@ def main():
     build_full_map_images(cache_dir, xtea_file)
 
     LOG.info("Generating tiles")
-    for plane in range(MAX_Z + 1):
+    for plane in PLANES:
         generate_tiles_for_plane(plane)
 
-    for plane in range(MIN_Z, MAX_Z + 1):
+    for plane in PLANES:
         previous_map_image_name = os.path.join(GENERATED_FULL_IMAGES, f"previous-map-image-{plane}.png")
         current_map_image_name = os.path.join(GENERATED_FULL_IMAGES, f"current-map-image-{plane}.png")
         generated_file_name = os.path.join(GENERATED_FULL_IMAGES, f"new-map-image-{plane}.png")
 
-        os.replace(current_map_image_name, previous_map_image_name)
+        if os.path.isfile(current_map_image_name):
+            os.replace(current_map_image_name, previous_map_image_name)
         os.replace(generated_file_name, current_map_image_name)
+
+
+def tile_in_crop(zoom, x, y):
+    """
+        Whether the tile at (zoom, x, y) touches the crop rectangle, which is always true when there is no crop.
+    """
+    if CROP is None:
+        return True
+    game_tiles_per_tile = GAME_TILES_PER_TILE_AT_MAX_ZOOM * 2 ** (MAX_ZOOM - zoom)
+    first_column = (CROP["min_x"] - FIRST_COLUMN_TILE_X) // game_tiles_per_tile
+    last_column = (CROP["max_x"] - FIRST_COLUMN_TILE_X) // game_tiles_per_tile
+    first_row = (CROP["min_y"] - FIRST_ROW_TILE_Y) // game_tiles_per_tile
+    last_row = (CROP["max_y"] - FIRST_ROW_TILE_Y) // game_tiles_per_tile
+    return first_column <= x <= last_column and first_row <= y <= last_row
        
 
 def download_cache_with_xteas():
@@ -228,22 +267,24 @@ def build_full_map_images(cache_dir, xtea_file):
 
     jar_file = glob.glob("mapimage-wrapper-*-all.jar")[0]
 
-    subprocess.run(
-        [
-            'java', 
-            '-Xmx8g', 
-            '-cp', 
-            jar_file,
-            'org.explv.mapimage.Main', 
-            '--cachedir', cache_dir, 
-            '--xteapath', xtea_file, 
-            '--outputdir', GENERATED_FULL_IMAGES,
-            '--renderLabels', 'false'
-        ], 
-        check=True
-    )
+    command = [
+        'java',
+        '-Xmx8g',
+        '-cp',
+        jar_file,
+        'org.explv.mapimage.Main',
+        '--cachedir', cache_dir,
+        '--xteapath', xtea_file,
+        '--outputdir', GENERATED_FULL_IMAGES,
+        '--planes', ','.join(str(plane) for plane in PLANES),
+        '--renderLabels', 'false'
+    ]
+    if RENDER_ICONS is not None:
+        command += ['--renderIcons', RENDER_ICONS]
 
-    for plane in range(MIN_Z, MAX_Z + 1):
+    subprocess.run(command, check=True)
+
+    for plane in PLANES:
         new_map_image_path = os.path.join(GENERATED_FULL_IMAGES, f"img-{plane}.png")
         renamed_new_map_image_path = os.path.join(GENERATED_FULL_IMAGES, f"new-map-image-{plane}.png")
         os.replace(new_map_image_path, renamed_new_map_image_path)
@@ -275,7 +316,7 @@ def generate_tiles_for_plane(plane):
     old_image_location = os.path.join(GENERATED_FULL_IMAGES, f"current-map-image-{plane}.png")
     new_image_location = os.path.join(GENERATED_FULL_IMAGES, f"new-map-image-{plane}.png")
 
-    old_image = pyvips.Image.new_from_file(old_image_location)
+    old_image = pyvips.Image.new_from_file(old_image_location) if os.path.isfile(old_image_location) else None
     new_image = pyvips.Image.new_from_file(new_image_location)
 
     image_width = new_image.width
@@ -286,8 +327,9 @@ def generate_tiles_for_plane(plane):
     LOG.info(f"{log_prefix} Calculating changed tiles")
     changed_tiles = get_changed_tiles(old_image, new_image, plane, starting_zoom)
 
-    LOG.info(f"{log_prefix} Storing diff image")
-    output_tile_diff_image(changed_tiles, new_image_location,  str(Path(GENERATED_FULL_IMAGES, f"diff-map-image-{plane}.png")))
+    if CROP is None:
+        LOG.info(f"{log_prefix} Storing diff image")
+        output_tile_diff_image(changed_tiles, new_image_location,  str(Path(GENERATED_FULL_IMAGES, f"diff-map-image-{plane}.png")))
 
     LOG.info(f"{log_prefix} Found {len(changed_tiles)} changed tiles at zoom level {starting_zoom}")
 
@@ -316,9 +358,13 @@ def get_changed_tiles(old_image, new_image, plane, zoom):
     with thread_pool_executor() as executor:
         futures = []
 
+        max_y = math.floor(new_image_height_px / TILE_SIZE_PX)
+
         # Loop over all tiles in the new image
         for tile_x in range(0, new_image_width_px, TILE_SIZE_PX):
             for tile_y in range(0, new_image_height_px, TILE_SIZE_PX):
+                if not tile_in_crop(zoom, int(tile_x / TILE_SIZE_PX), max_y - int(tile_y / TILE_SIZE_PX) - 1):
+                    continue
                 futures.append(
                     executor.submit(
                         has_tile_changed,
@@ -355,7 +401,7 @@ def has_tile_changed(plane, zoom, tile_x, tile_y, old_image, new_image):
     new_image_tile = new_image.crop(tile_x, tile_y, TILE_SIZE_PX, TILE_SIZE_PX)
 
     # If there is no tile at (tile_x, tile_y) in the old image
-    if tile_x > old_image.width - TILE_SIZE_PX or tile_y > old_image.height - TILE_SIZE_PX:
+    if old_image is None or tile_x > old_image.width - TILE_SIZE_PX or tile_y > old_image.height - TILE_SIZE_PX:
         return ((tile_x, tile_y), new_image_tile, True)
 
     old_image_tile = old_image.crop(tile_x, tile_y, TILE_SIZE_PX, TILE_SIZE_PX)
@@ -411,41 +457,18 @@ def split_tile_to_new_zoom(changed_tile, plane, new_zoom):
     new_x = original_x * 2
     new_y = original_y * 2
 
-    tile_image_0 = tile_image_resized.crop(0, TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX)
-    save_tile(tile_image_0, plane, new_zoom, new_x, new_y)
-
-    tile_image_1 = tile_image_resized.crop(TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX)
-    save_tile(tile_image_1, plane, new_zoom, new_x + 1, new_y)
-
-    tile_image_2 = tile_image_resized.crop(0, 0, TILE_SIZE_PX, TILE_SIZE_PX)
-    save_tile(tile_image_2, plane, new_zoom, new_x, new_y + 1)
-
-    tile_image_3 = tile_image_resized.crop(TILE_SIZE_PX, 0, TILE_SIZE_PX, TILE_SIZE_PX)
-    save_tile(tile_image_3, plane, new_zoom, new_x + 1, new_y + 1)
-
-    # New tiles at new zoom
-    return [
-        {
-            "x": new_x,
-            "y": new_y,
-            "image": tile_image_0
-        },
-        {
-            "x": new_x + 1,
-            "y": new_y,
-            "image": tile_image_1
-        },
-        {
-            "x": new_x,
-            "y": new_y + 1,
-            "image": tile_image_2
-        },
-        {
-            "x": new_x + 1,
-            "y": new_y + 1,
-            "image": tile_image_3
-        }
+    new_tiles = [
+        {"x": new_x, "y": new_y, "image": tile_image_resized.crop(0, TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX)},
+        {"x": new_x + 1, "y": new_y, "image": tile_image_resized.crop(TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX)},
+        {"x": new_x, "y": new_y + 1, "image": tile_image_resized.crop(0, 0, TILE_SIZE_PX, TILE_SIZE_PX)},
+        {"x": new_x + 1, "y": new_y + 1, "image": tile_image_resized.crop(TILE_SIZE_PX, 0, TILE_SIZE_PX, TILE_SIZE_PX)}
     ]
+    new_tiles = [tile for tile in new_tiles if tile_in_crop(new_zoom, tile["x"], tile["y"])]
+
+    for tile in new_tiles:
+        save_tile(tile["image"], plane, new_zoom, tile["x"], tile["y"])
+
+    return new_tiles
 
 
 def join_tiles_to_new_zoom(changed_tiles, plane, current_zoom, new_zoom):

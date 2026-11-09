@@ -4,7 +4,9 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import javax.imageio.ImageIO;
 import lombok.extern.slf4j.Slf4j;
@@ -37,6 +39,7 @@ public class Main {
 		options.addOption(Option.builder().longOpt("cachedir").hasArg().required().build());
 		options.addOption(Option.builder().longOpt("xteapath").hasArg().required().build());
 		options.addOption(Option.builder().longOpt("outputdir").hasArg().required().build());
+		options.addOption(Option.builder().longOpt("planes").hasArg().build());
 
 		// read in custom render options, runelite doesn't let you set these by default
 		for (Pair<String, BiConsumer<MapImageDumper, Boolean>> mapOption : mapOptions) {
@@ -66,6 +69,20 @@ public class Main {
 			xteaKeyManager.loadKeys(fin);
 		}
 
+		Set<Integer> planesToDraw = new HashSet<>();
+		for (int plane = 0; plane < Region.Z; ++plane)
+		{
+			planesToDraw.add(plane);
+		}
+		if (cmd.hasOption("planes"))
+		{
+			planesToDraw.clear();
+			for (String plane : cmd.getOptionValue("planes").split(","))
+			{
+				planesToDraw.add(Integer.parseInt(plane.trim()));
+			}
+		}
+
 		File base = new File(cacheDirectory);
 		File outDir = new File(outputDirectory);
 		outDir.mkdirs();
@@ -92,6 +109,11 @@ public class Main {
 
 			for (int i = 0; i < Region.Z; ++i)
 			{
+				if (!planesToDraw.contains(i))
+				{
+					continue;
+				}
+
 				BufferedImage image = dumper.drawMap(i);
 
 				File imageFile = new File(outDir, "img-" + i + ".png");
