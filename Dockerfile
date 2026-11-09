@@ -10,6 +10,9 @@ COPY 1 /usr/share/nginx/html/1
 COPY 2 /usr/share/nginx/html/2
 COPY 3 /usr/share/nginx/html/3
 
+# Plane 0 around Ardougne rendered without map icons, served as /noicons/<plane>/<z>/<x>/<y>.png.
+COPY noicons /usr/share/nginx/html/noicons
+
 EXPOSE 3004
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
