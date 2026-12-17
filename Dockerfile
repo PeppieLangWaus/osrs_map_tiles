@@ -1,14 +1,10 @@
-# Serves the pre-generated tile pyramid (./0 ./1 ./2 ./3) as static files.
-# This is ~14GB of PNGs, so the build context/image are large and the build
-# itself is mostly "copy a lot of small files" — expect it to take a while.
+# Serves the pre-generated tile pyramid (0/ 1/ 2/ 3/ and noicons/) as static files.
+# The tiles are deliberately NOT baked into the image: mount a persistent volume at
+# /usr/share/nginx/html that holds them (see README, "Deploying tiles"), so a new OSRS
+# cache is an rsync into that volume instead of a 12GB image rebuild and redeploy.
 FROM nginx:1.27-alpine
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-
-COPY 0 /usr/share/nginx/html/0
-COPY 1 /usr/share/nginx/html/1
-COPY 2 /usr/share/nginx/html/2
-COPY 3 /usr/share/nginx/html/3
 
 EXPOSE 3004
 

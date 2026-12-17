@@ -4,3 +4,10 @@ cache
 **/.DS_Store
 generated_images/diff-map*.png
 generated_images/previous-map*.png
+
+# Tiles are deployed into a volume (see README, "Deploying tiles"), not through git
+/0/
+/1/
+/2/
+/3/
+/noicons/
